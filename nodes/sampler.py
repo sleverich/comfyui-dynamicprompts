@@ -8,10 +8,16 @@ from pathlib import Path
 from dynamicprompts.sampling_context import SamplingContext
 from dynamicprompts.wildcards import WildcardManager
 
+from server import PromptServer
+from aiohttp import web
+import weakref
+
 logger = logging.getLogger(__name__)
 
+routes = PromptServer.instance.routes
 
 class DPAbstractSamplerNode(ABC):
+    _instances = weakref.WeakSet() # This helps us keep track of all the Wildcard Manager instances
     @classmethod
     def INPUT_TYPES(s):
         return {
@@ -33,6 +39,7 @@ class DPAbstractSamplerNode(ABC):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        DPAbstractSamplerNode._instances.add(self)
         wildcards_folder = self._find_wildcards_folder()
         self._wildcard_manager = WildcardManager(path=wildcards_folder)
         self._current_prompt = None
@@ -90,7 +97,11 @@ class DPAbstractSamplerNode(ABC):
         if text.strip() == "":
             return ("",)
 
-        if self.has_prompt_changed(text):
+        # if autorefresh == 'Yes':
+        #     self._wildcard_manager.clear_cache()
+        #     irrelevant_tree = self._wildcard_manager.tree
+
+        if self.has_prompt_changed(text) or autorefresh == 'Yes':
             self._current_prompt = text
             self._prompts = self.context.sample_prompts(self._current_prompt)
 
@@ -110,3 +121,20 @@ class DPAbstractSamplerNode(ABC):
     @abstractproperty
     def context(self) -> SamplingContext:
         ...
+
+    @classmethod
+    def refresh_all_wildcard_managers(cls):
+        all_instances = cls._instances
+        print(f"Refreshing {len(all_instances)} Wildcard Managers...")
+        for instance in all_instances:
+            # Clear the cache of all Wildcard Managers
+            instance._wildcard_manager.clear_cache()
+            instance._prompts = instance.context.sample_prompts(instance._current_prompt)
+            instance._current_prompt = None
+
+
+@routes.post('/dynamicprompts_wildcard_refresh')
+async def wildcardRefresh(request):
+    the_data = await request.post()
+    DPAbstractSamplerNode.refresh_all_wildcard_managers()
+    return web.json_response({})
